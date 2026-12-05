@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Local test chess bot</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<style>
+  body { background:#2b2b2b; color:#eee; font-family:Segoe UI, sans-serif; margin:30px; }
+  #board { display:grid; grid-template-columns:repeat(8,72px); grid-template-rows:repeat(8,72px); width:576px; position:relative; }
+  .sq { display:flex; align-items:center; justify-content:center; font-size:58px; line-height:1;
+        font-family:"Segoe UI Symbol", "DejaVu Sans", serif; cursor:pointer; user-select:none; }
+  .light { background:#f0d9b5; } .dark { background:#b58863; }
+  .last.light { background:#cdd26a; } .last.dark { background:#aaa23a; }
+  .sel { background:#829769 !important; }
+  .w { color:#fff; -webkit-text-stroke:1.2px #000; }
+  .b { color:#000; }
+  #over { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.45); }
+  #over .sign { background:#2b2b2b; color:#fff; padding:22px 34px; border-radius:10px; text-align:center; }
+  #over .title { font-size:26px; font-weight:bold; margin-bottom:14px; }
+  #over button { font-size:20px; padding:10px 22px; background:#2f9e5b; color:#fff; border:0; border-radius:6px; cursor:pointer; }
+  #panel { margin-top:14px; font-size:16px; }
+  button, select { font-size:15px; margin-right:8px; }
+</style>
+</head>
+<body>
+<div id="board"></div>
+<div id="panel">
+  Bot: <select id="level"><option value="0">Random</option><option value="1" selected>Easy (grabs pieces)</option><option value="2">Normal (looks 2 moves ahead)</option></select>
+  <button onclick="newGame('w')">New game (I play white)</button>
+  <button onclick="newGame('b')">New game (I play black)</button>
+  <span id="status"></span>
+</div>
+<script>
+// A tiny local chess bot to test Chess Screen AI without depending on any website.
+const GLYPH = { p:"♟", n:"♞", b:"♝", r:"♜", q:"♛", k:"♚" };
+const VALUE = { p:1, n:3, b:3, r:5, q:9, k:0 };
+let game, me = 'w', selected = null, last = [];
+
+function squares() {
+  const ranks = me === 'w' ? [8,7,6,5,4,3,2,1] : [1,2,3,4,5,6,7,8];
+  const files = me === 'w' ? "abcdefgh" : "hgfedcba";
+  const out = [];
+  for (const r of ranks) for (const f of files) out.push(f + r);
+  return out;
+}
+
+function draw() {
+  const board = document.getElementById('board');
+  board.innerHTML = '';
+  for (const sq of squares()) {
+    const d = document.createElement('div');
+    const file = sq.charCodeAt(0) - 97, rank = +sq[1];
+    d.className = 'sq ' + ((file + rank) % 2 === 1 ? 'dark' : 'light');
+    if (last.includes(sq)) d.classList.add('last');
+    if (selected === sq) d.classList.add('sel');
+    const p = game.get(sq);
+    if (p) { d.textContent = GLYPH[p.type] + "︎"; d.classList.add(p.color); }
+    d.onclick = () => clickSquare(sq);
+    board.appendChild(d);
+  }
+  if (game.game_over()) {   // game over sign with a button to play again
+    const over = document.createElement('div');
+    over.id = 'over';
+    const title = game.in_checkmate() ? (game.turn() === me ? 'You lost' : 'You won!') : 'Draw';
+    over.innerHTML = `<div class="sign"><div class="title">${title}</div><button id="again">Play again</button></div>`;
+    board.appendChild(over);
+    document.getElementById('again').onclick = () => newGame(me === 'w' ? 'b' : 'w');   // alternate colors
+  }
+  let s = game.turn() === me ? 'Your move' : 'The bot is thinking...';
+  if (game.in_checkmate()) s = game.turn() === me ? 'Checkmate! The bot won' : 'Checkmate! You won';
+  else if (game.game_over()) s = 'Draw';
+  document.getElementById('status').textContent = s;
+}
+
+function clickSquare(sq) {
+  if (game.turn() !== me || game.game_over()) return;
+  const p = game.get(sq);
+  if (selected && selected !== sq) {
+    const m = game.move({ from: selected, to: sq, promotion: 'q' });
+    if (m) { last = [m.from, m.to]; selected = null; draw(); setTimeout(botMove, 500); return; }
+  }
+  selected = (p && p.color === me) ? sq : null;
+  draw();
+}
+
+function material(g) {
+  let s = 0;
+  for (const row of g.board()) for (const p of row) if (p) s += (p.color === 'w' ? 1 : -1) * VALUE[p.type];
+  return s;
+}
+
+function pick() {
+  const level = +document.getElementById('level').value;
+  const moves = game.moves({ verbose: true });
+  const sign = game.turn() === 'w' ? 1 : -1;
+  if (level === 0) return moves[Math.floor(Math.random() * moves.length)];
+  let best = -1e9, options = [];
+  for (const m of moves) {
+    game.move(m);
+    let v;
+    if (game.in_checkmate()) v = 1000;
+    else if (level === 1) v = sign * material(game);
+    else {  // look at the rival's best reply
+      let worst = 1e9;
+      for (const r of game.moves({ verbose: true })) {
+        game.move(r);
+        const x = game.in_checkmate() ? -1000 : sign * material(game);
+        game.undo();
+        if (x < worst) worst = x;
+      }
+      v = worst === 1e9 ? 0 : worst;
+    }
+    game.undo();
+    if (v > best) { best = v; options = [m]; } else if (v === best) options.push(m);
+  }
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+function botMove() {
+  if (game.game_over() || game.turn() === me) return;
+  const m = game.move(pick());
+  last = [m.from, m.to];
+  draw();
+}
+
+function newGame(color) {
+  game = new Chess(); me = color; selected = null; last = [];
+  draw();
+  if (me === 'b') setTimeout(botMove, 800);
+}
+
+// Optional URL parameters: ?color=b  ?fen=<position>  ?last=e2e4  ?theme=green  ?size=60  ?level=0
+const P = new URLSearchParams(location.search);
+if (P.get('theme') === 'green') {   // another look, for testing: green and white
+  const st = document.createElement('style');
+  st.textContent = '.light{background:#eeeed2}.dark{background:#769656}.last.light{background:#f6f669}.last.dark{background:#baca2b}';
+  document.head.appendChild(st);
+}
+if (P.get('size')) {                // square size in pixels
+  const t = +P.get('size'), st = document.createElement('style');
+  st.textContent = `#board{grid-template-columns:repeat(8,${t}px);grid-template-rows:repeat(8,${t}px);width:${8*t}px}.sq{font-size:${Math.round(t*0.8)}px}.w{-webkit-text-stroke:${(1.2*t/72).toFixed(2)}px #000}`;
+  document.head.appendChild(st);
+}
+game = new Chess(); me = P.get('color') === 'b' ? 'b' : 'w'; selected = null; last = [];
+if (P.get('fen')) game.load(P.get('fen'));
+if (P.get('level')) document.getElementById('level').value = P.get('level');
+if (P.get('last')) { const u = P.get('last'); last = [u.slice(0, 2), u.slice(2, 4)]; }
+draw();
+if (game.turn() !== me) setTimeout(botMove, 800);
+</script>
+</body>
+</html>
